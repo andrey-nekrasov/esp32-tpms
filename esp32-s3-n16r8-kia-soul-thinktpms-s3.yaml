@@ -1,0 +1,567 @@
+esphome:
+  name: esp32-s3-n16r8
+  friendly_name: esp32s3-n16r8
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: arduino
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+spi:
+  - id: spi_display
+    clk_pin: GPIO12
+    mosi_pin: GPIO11
+
+  - id: spi_cc1101
+    clk_pin: GPIO16
+    mosi_pin: GPIO17
+    miso_pin: GPIO7
+
+i2c:
+  sda: GPIO8
+  scl: GPIO9
+  frequency: 400kHz
+  scan: true
+
+script:
+  - id: flash_fl
+    mode: restart
+    then:
+      - lvgl.widget.update:
+          id: card_fl
+          border_color: 0x2EA043
+          border_width: 2
+      - delay: 350ms
+      - lvgl.widget.update:
+          id: card_fl
+          border_color: 0x30363D
+          border_width: 1
+
+  - id: flash_fr
+    mode: restart
+    then:
+      - lvgl.widget.update:
+          id: card_fr
+          border_color: 0x2EA043
+          border_width: 2
+      - delay: 350ms
+      - lvgl.widget.update:
+          id: card_fr
+          border_color: 0x30363D
+          border_width: 1
+
+  - id: flash_rl
+    mode: restart
+    then:
+      - lvgl.widget.update:
+          id: card_rl
+          border_color: 0x2EA043
+          border_width: 2
+      - delay: 350ms
+      - lvgl.widget.update:
+          id: card_rl
+          border_color: 0x30363D
+          border_width: 1
+
+  - id: flash_rr
+    mode: restart
+    then:
+      - lvgl.widget.update:
+          id: card_rr
+          border_color: 0x2EA043
+          border_width: 2
+      - delay: 350ms
+      - lvgl.widget.update:
+          id: card_rr
+          border_color: 0x30363D
+          border_width: 1
+
+globals:
+  # переднее левое
+  - id: tpms_fl_id
+    type: uint32_t
+    initial_value: '0x0cxxxxxx'
+  # переднее правое
+  - id: tpms_fr_id
+    type: uint32_t
+    initial_value: '0x0xxxxxxx'
+  # заднее левое
+  - id: tpms_rl_id
+    type: uint32_t
+    initial_value: '0x0xxxxxxx'
+  # заднее правое
+  - id: tpms_rr_id
+    type: uint32_t
+    initial_value: '0x0xxxxxxx'
+
+  # тестовый датчик <- код для этого датчика, Thinktpms S3 для KIA Soul 2012-2019, rlt433 показывает его как 'model: Ford'
+  # на дисплее он показывается как переднее левое колесо
+  - id: tpms_test_id
+    type: uint32_t
+    initial_value: '0x003F62BF'
+
+  # дебаунс мигания карточек (мс)
+  - id: last_fl_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: last_fr_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: last_rl_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: last_rr_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+cc1101:
+  id: cc1101_radio
+  cs_pin: GPIO6
+  spi_id: spi_cc1101
+  frequency: 433.920MHz
+  modulation_type: 2-FSK
+  symbol_rate: 19200
+  fsk_deviation: 13.5kHz
+  filter_bandwidth: 203kHz
+  manchester: false
+  packet_mode: true
+  packet_length: 18
+  crc_enable: false
+  whitening: false
+  sync_mode: 16/16
+  sync1: 0x55
+  sync0: 0x56
+  gdo0_pin: GPIO4
+  on_packet:
+    then:
+      - lambda: |-
+          #include <inttypes.h>
+
+          if (x.size() != 18) return;
+
+          uint8_t msg[8] = {};
+          uint8_t sum = 0;
+
+          // Ford: Manchester 01 -> 0, 10 -> 1
+          for (int i = 0; i < 8; i++) {
+            uint16_t raw16 =
+                (static_cast<uint16_t>(x[i * 2]) << 8) | x[i * 2 + 1];
+
+            for (int bit = 7; bit >= 0; bit--) {
+              uint8_t pair = (raw16 >> (bit * 2)) & 0x03;
+
+              if (pair == 0x02) {
+                msg[i] = (msg[i] << 1) | 1;
+              } else if (pair == 0x01) {
+                msg[i] <<= 1;
+              } else {
+                return;
+              }
+            }
+
+            if (i < 7) sum += msg[i];
+          }
+
+          // Ford additive checksum
+          if (sum != msg[7]) return;
+
+          uint32_t sensor_id =
+              (static_cast<uint32_t>(msg[0]) << 24) |
+              (static_cast<uint32_t>(msg[1]) << 16) |
+              (static_cast<uint32_t>(msg[2]) << 8) |
+              msg[3];
+
+          float pressure_psi = msg[4] * 0.25f;
+          float p_bar = pressure_psi * 0.0689476f;
+
+          uint8_t flags = msg[6];
+
+          bool temperature_valid = (msg[5] & 0x80) == 0;
+          float temp_c = (msg[5] & 0x7F) - 56.0f;
+
+          bool moving = (flags & 0x40) != 0;
+          bool learn = (flags & 0x08) != 0;
+
+          ESP_LOGI("FORD",
+              "ID:%08" PRIX32 " P:%.2f PSI (%.3f bar) T:%.0f C MOV:%d LEARN:%d",
+              sensor_id, pressure_psi, p_bar,
+              temperature_valid ? temp_c : NAN,
+              moving, learn);
+
+          uint32_t now = millis();
+
+          if (sensor_id == id(tpms_fl_id)) {
+            id(fl_pressure).publish_state(p_bar);
+            if (temperature_valid) id(fl_temp).publish_state(temp_c);
+            if (now - id(last_fl_ms) > 1500) {
+              id(last_fl_ms) = now;
+              id(flash_fl).execute();
+            }
+          } else if (sensor_id == id(tpms_fr_id)) {
+            id(fr_pressure).publish_state(p_bar);
+            if (temperature_valid) id(fr_temp).publish_state(temp_c);
+            if (now - id(last_fr_ms) > 1500) {
+              id(last_fr_ms) = now;
+              id(flash_fr).execute();
+            }
+          } else if (sensor_id == id(tpms_rl_id)) {
+            id(rl_pressure).publish_state(p_bar);
+            if (temperature_valid) id(rl_temp).publish_state(temp_c);
+            if (now - id(last_rl_ms) > 1500) {
+              id(last_rl_ms) = now;
+              id(flash_rl).execute();
+            }
+          } else if (sensor_id == id(tpms_rr_id)) {
+            id(rr_pressure).publish_state(p_bar);
+            if (temperature_valid) id(rr_temp).publish_state(temp_c);
+            if (now - id(last_rr_ms) > 1500) {
+              id(last_rr_ms) = now;
+              id(flash_rr).execute();
+            }
+          } else if (sensor_id == id(tpms_test_id)) {
+            id(fl_pressure).publish_state(p_bar);
+            if (temperature_valid) id(fl_temp).publish_state(temp_c);
+            if (now - id(last_fl_ms) > 1500) {
+              id(last_fl_ms) = now;
+              id(flash_fl).execute();
+            }
+          }
+
+sensor:
+  # ==================== ПЕРЕДНЯЯ ОСЬ (норма 2.3 bar) ====================
+  - platform: template
+    id: fl_pressure
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_fl_p
+          text:
+            format: "%.2f"
+            args: ['x']
+          text_color: !lambda 'return (x < 2.05f || x > 2.70f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0x3FB950);'
+
+  - platform: template
+    id: fl_temp
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_fl_t
+          text:
+            format: "%.0f°C"
+            args: ['x']
+          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+
+  - platform: template
+    id: fr_pressure
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_fr_p
+          text:
+            format: "%.2f"
+            args: ['x']
+          text_color: !lambda 'return (x < 2.05f || x > 2.70f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0x3FB950);'
+
+  - platform: template
+    id: fr_temp
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_fr_t
+          text:
+            format: "%.0f°C"
+            args: ['x']
+          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+
+  # ==================== ЗАДНЯЯ ОСЬ (норма 2.5 bar) ====================
+  - platform: template
+    id: rl_pressure
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_rl_p
+          text:
+            format: "%.2f"
+            args: ['x']
+          text_color: !lambda 'return (x < 2.20f || x > 2.95f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0x3FB950);'
+
+  - platform: template
+    id: rl_temp
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_rl_t
+          text:
+            format: "%.0f°C"
+            args: ['x']
+          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+
+  - platform: template
+    id: rr_pressure
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_rr_p
+          text:
+            format: "%.2f"
+            args: ['x']
+          text_color: !lambda 'return (x < 2.20f || x > 2.95f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0x3FB950);'
+
+  - platform: template
+    id: rr_temp
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: lbl_rr_t
+          text:
+            format: "%.0f°C"
+            args: ['x']
+          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+
+output:
+  - platform: ledc
+    pin: GPIO15
+    id: backlight_pwm
+    frequency: 1000 Hz
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    name: "Display Backlight"
+    id: display_backlight
+    default_transition_length: 500ms
+    restore_mode: ALWAYS_ON
+    initial_state:
+      brightness: 70%
+
+font:
+  - file: "gfonts://Roboto@700"
+    id: font_title
+    size: 18
+    bpp: 4
+    glyphs: '!"%()+=,-_.:/?0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz° '
+
+  - file: "gfonts://Roboto@700"
+    id: font_text
+    size: 13
+    bpp: 4
+    glyphs: '!"%()+=,-_.:/?0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz° '
+
+  - file: "gfonts://Roboto@500"
+    id: font_temp
+    size: 15
+    bpp: 4
+    glyphs: '+-0123456789ABCLOWT° '
+
+  - file: "gfonts://Roboto@700"
+    id: font_pressure
+    size: 26
+    bpp: 4
+    glyphs: '-.0123456789 '
+
+image:
+  - platform: file
+    file: lr4_tpms.jpg
+    id: tpms_background
+    resize: 240x284
+    type: RGB565
+
+display:
+  - platform: mipi_spi
+    id: my_display
+    spi_id: spi_display
+    model: WAVESHARE-1.83-V2
+    cs_pin: GPIO10
+    dc_pin: GPIO13
+    reset_pin: GPIO14
+    data_rate: 40MHz
+    color_order: rgb
+    auto_clear_enabled: false
+    update_interval: never
+
+touchscreen:
+  - platform: cst816
+    id: my_touchscreen
+    display: my_display
+    interrupt_pin: GPIO21
+    reset_pin: GPIO18
+
+lvgl:
+  displays:
+    - my_display
+  touchscreens:
+    - my_touchscreen
+  rotation: 0
+  buffer_size: 100%
+
+  pages:
+    # ==================== ЭКРАН 1: ДАВЛЕНИЕ В ШИНАХ ====================
+    - id: tpms_page
+      bg_color: 0x0B0D10
+      widgets:
+        - image:
+            src: tpms_background
+            x: 0
+            y: 0
+
+        - label:
+            x: 0
+            y: 6
+            width: 240
+            text: "LR Discovery 4 TPMS"
+            text_font: font_title
+            text_color: 0x6E7681
+            text_align: CENTER
+
+        # Карточка FL (Переднее левое)
+        - obj:
+            id: card_fl
+            x: 6
+            y: 38
+            width: 74
+            height: 76
+            radius: 10
+            bg_color: 0x161B22
+            bg_opa: 80%
+            border_width: 1
+            border_color: 0x30363D
+            pad_all: 0
+            widgets:
+              - label:
+                  id: lbl_fl_p
+                  x: 0
+                  y: 12
+                  width: 72
+                  text: "--.--"
+                  text_font: font_pressure
+                  text_color: 0x6E7681
+                  text_align: CENTER
+              - label:
+                  id: lbl_fl_t
+                  x: 0
+                  y: 46
+                  width: 72
+                  text: "--°C"
+                  text_font: font_temp
+                  text_color: 0x6E7681
+                  text_align: CENTER
+
+        # Карточка FR (Переднее правое)
+        - obj:
+            id: card_fr
+            x: 160
+            y: 38
+            width: 74
+            height: 76
+            radius: 10
+            bg_color: 0x161B22
+            bg_opa: 80%
+            border_width: 1
+            border_color: 0x30363D
+            pad_all: 0
+            widgets:
+              - label:
+                  id: lbl_fr_p
+                  x: 0
+                  y: 12
+                  width: 72
+                  text: "--.--"
+                  text_font: font_pressure
+                  text_color: 0x6E7681
+                  text_align: CENTER
+              - label:
+                  id: lbl_fr_t
+                  x: 0
+                  y: 46
+                  width: 72
+                  text: "--°C"
+                  text_font: font_temp
+                  text_color: 0x6E7681
+                  text_align: CENTER
+
+        # Карточка RL (Заднее левое)
+        - obj:
+            id: card_rl
+            x: 6
+            y: 168
+            width: 74
+            height: 76
+            radius: 10
+            bg_color: 0x161B22
+            bg_opa: 80%
+            border_width: 1
+            border_color: 0x30363D
+            pad_all: 0
+            widgets:
+              - label:
+                  id: lbl_rl_p
+                  x: 0
+                  y: 12
+                  width: 72
+                  text: "--.--"
+                  text_font: font_pressure
+                  text_color: 0x6E7681
+                  text_align: CENTER
+              - label:
+                  id: lbl_rl_t
+                  x: 0
+                  y: 46
+                  width: 72
+                  text: "--°C"
+                  text_font: font_temp
+                  text_color: 0x6E7681
+                  text_align: CENTER
+
+        # Карточка RR (Заднее правое)
+        - obj:
+            id: card_rr
+            x: 160
+            y: 168
+            width: 74
+            height: 76
+            radius: 10
+            bg_color: 0x161B22
+            bg_opa: 80%
+            border_width: 1
+            border_color: 0x30363D
+            pad_all: 0
+            widgets:
+              - label:
+                  id: lbl_rr_p
+                  x: 0
+                  y: 12
+                  width: 72
+                  text: "--.--"
+                  text_font: font_pressure
+                  text_color: 0x6E7681
+                  text_align: CENTER
+              - label:
+                  id: lbl_rr_t
+                  x: 0
+                  y: 46
+                  width: 72
+                  text: "--°C"
+                  text_font: font_temp
+                  text_color: 0x6E7681
+                  text_align: CENTER
+
+        - label:
+            x: 0
+            y: 258
+            width: 240
+            text: "PRESSURE (BAR) - TEMP (°C)"
+            text_font: font_text
+            text_color: 0x6E7681
+            text_align: CENTER
