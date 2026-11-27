@@ -18,3 +18,5 @@ rtl433 показывает мои датчики так:
 {"time" : "2026-11-12 19:51:40", "model" : "Abarth-124Spider", "type" : "TPMS", "id" : "0c52e81f", "flags" : "67", "pressure_kPa" : 231.840, "temperature_C" : 7.000, "status" : 44, "mic" : "CHECKSUM"}
 
 Думаю, что так будут определяться любые датчики для LR Discovery 4.
+
+![ESP32 TPMS](https://raw.githubusercontent.com/andrey-nekrasov/esp32-tpms/main/esp32-tpms-working.jpg)
