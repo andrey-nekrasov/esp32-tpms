@@ -1,3 +1,6 @@
+## Waveshare ESP32-S3 dev board 44 pin + display Waveshare LCD Touch 1.83" + сс1101
+## LR Discovery 4
+
 esphome:
   name: esp32-s3-n16r8
   friendly_name: esp32s3-n16r8
