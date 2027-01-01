@@ -198,11 +198,11 @@ globals:
 # заднее левое
   - id: tpms_rl_id
     type: uint32_t
-    initial_value: '0x0c52ec21'
+    initial_value: '0x0c52ea20'
 # заднее правое
   - id: tpms_rr_id
     type: uint32_t
-    initial_value: '0x0c52ea20'
+    initial_value: '0x0c52ec21'
 
 # Последние валидные температуры колёс, -999 = данных ещё нет
   - id: temp_fl
