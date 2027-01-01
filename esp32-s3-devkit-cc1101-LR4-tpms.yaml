@@ -36,6 +36,100 @@ i2c:
   scan: true
 
 script:
+  # Пересчитывает "подозрительность" температур по всем колёсам и красит подписи.
+  # Для каждого колеса сравниваем его температуру с медианой температур остальных
+  # валидных колёс; если отличие больше temp_diff_threshold — подсвечиваем красным.
+  # Особый случай — 3 валидных датчика: там колесо считается плохим, только если
+  # отличается от каждого из двух других (иначе один выброс красит соседа).
+  - id: refresh_temp_colors
+    mode: restart
+    then:
+      - lambda: |-
+          float t[4] = { id(temp_fl), id(temp_fr), id(temp_rl), id(temp_rr) };
+          bool low[4] = {
+            id(fl_low_bat).state,
+            id(fr_low_bat).state,
+            id(rl_low_bat).state,
+            id(rr_low_bat).state
+          };
+          bool bad[4] = { false, false, false, false };
+
+          for (int i = 0; i < 4; i++) {
+            if (t[i] < -100.0f || low[i]) continue;
+
+            float others[3];
+            int n = 0;
+            for (int j = 0; j < 4; j++) {
+              if (j == i || t[j] < -100.0f || low[j]) continue;
+              others[n++] = t[j];
+            }
+            if (n < 2) continue;
+
+            if (n == 2) {
+              // Валидных датчиков всего 3: медиана двух "остальных" — это их среднее,
+              // и один выброс тянет за собой соседа. Поэтому колесо считаем плохим,
+              // только если оно отличается от КАЖДОГО из двух других.
+              float d0 = t[i] - others[0];
+              float d1 = t[i] - others[1];
+              if (d0 < 0) d0 = -d0;
+              if (d1 < 0) d1 = -d1;
+              bad[i] = d0 > id(temp_diff_threshold) && d1 > id(temp_diff_threshold);
+              continue;
+            }
+
+            // Сортировка вставками (n <= 3)
+            for (int a = 1; a < n; a++) {
+              float v = others[a];
+              int b = a - 1;
+              while (b >= 0 && others[b] > v) {
+                others[b + 1] = others[b];
+                b--;
+              }
+              others[b + 1] = v;
+            }
+
+            float med = (n % 2 == 1)
+              ? others[n / 2]
+              : (others[n / 2 - 1] + others[n / 2]) / 2.0f;
+
+            float d = t[i] - med;
+            if (d < 0) d = -d;
+            bad[i] = d > id(temp_diff_threshold);
+          }
+
+          id(temp_bad_fl) = bad[0];
+          id(temp_bad_fr) = bad[1];
+          id(temp_bad_rl) = bad[2];
+          id(temp_bad_rr) = bad[3];
+
+      - lvgl.label.update:
+          id: lbl_fl_t
+          text_color: !lambda |-
+            if (id(fl_low_bat).state) return lv_color_hex(0xFF9F0A);
+            if (id(temp_fl) < -100.0f) return lv_color_hex(0x6E7681);
+            return id(temp_bad_fl) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);
+
+      - lvgl.label.update:
+          id: lbl_fr_t
+          text_color: !lambda |-
+            if (id(fr_low_bat).state) return lv_color_hex(0xFF9F0A);
+            if (id(temp_fr) < -100.0f) return lv_color_hex(0x6E7681);
+            return id(temp_bad_fr) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);
+
+      - lvgl.label.update:
+          id: lbl_rl_t
+          text_color: !lambda |-
+            if (id(rl_low_bat).state) return lv_color_hex(0xFF9F0A);
+            if (id(temp_rl) < -100.0f) return lv_color_hex(0x6E7681);
+            return id(temp_bad_rl) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);
+
+      - lvgl.label.update:
+          id: lbl_rr_t
+          text_color: !lambda |-
+            if (id(rr_low_bat).state) return lv_color_hex(0xFF9F0A);
+            if (id(temp_rr) < -100.0f) return lv_color_hex(0x6E7681);
+            return id(temp_bad_rr) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);
+
   - id: flash_fl
     mode: restart
     then:
@@ -93,6 +187,10 @@ globals:
   - id: tpms_fl_id
     type: uint32_t
     initial_value: '0x0c52e81f'
+# тестовый датчик (тоже переднее левое)
+  - id: tpms_fl_id_alt
+    type: uint32_t
+    initial_value: '0x0cad3ea0'
 # переднее правое
   - id: tpms_fr_id
     type: uint32_t
@@ -100,11 +198,61 @@ globals:
 # заднее левое
   - id: tpms_rl_id
     type: uint32_t
-    initial_value: '0x0c52ec21'
+    initial_value: '0x0c52ea20'
 # заднее правое
   - id: tpms_rr_id
     type: uint32_t
-    initial_value: '0x0c52ea20'
+    initial_value: '0x0c52ec21'
+
+# Последние валидные температуры колёс, -999 = данных ещё нет
+  - id: temp_fl
+    type: float
+    initial_value: '-999.0'
+  - id: temp_fr
+    type: float
+    initial_value: '-999.0'
+  - id: temp_rl
+    type: float
+    initial_value: '-999.0'
+  - id: temp_rr
+    type: float
+    initial_value: '-999.0'
+
+# Флаг "температура этого колеса подозрительно отличается от остальных"
+  - id: temp_bad_fl
+    type: bool
+    initial_value: 'false'
+  - id: temp_bad_fr
+    type: bool
+    initial_value: 'false'
+  - id: temp_bad_rl
+    type: bool
+    initial_value: 'false'
+  - id: temp_bad_rr
+    type: bool
+    initial_value: 'false'
+
+# Порог отличия температуры от медианы остальных датчиков, °C
+  - id: temp_diff_threshold
+    type: float
+    initial_value: '5.0'
+
+# Время последнего принятого пакета от каждого датчика (антидребезг)
+  - id: last_ms_fl
+    type: uint32_t
+    initial_value: '0'
+  - id: last_ms_fl_alt
+    type: uint32_t
+    initial_value: '0'
+  - id: last_ms_fr
+    type: uint32_t
+    initial_value: '0'
+  - id: last_ms_rl
+    type: uint32_t
+    initial_value: '0'
+  - id: last_ms_rr
+    type: uint32_t
+    initial_value: '0'
 
 
 cc1101:
@@ -171,15 +319,28 @@ cc1101:
             return;
           }
 
-          // Антидребезг: отсекаем 2-й и 3-й дубликаты пакета в одной пачке (< 1.5 сек)
-          static uint32_t last_id = 0;
-          static uint32_t last_ms = 0;
+          // Антидребезг: отсекаем повторные пакеты от одного и того же датчика
+          // в пределах 1.5 сек. Счётчики отдельные для каждого колеса, поэтому
+          // чередование пакетов от разных датчиков не мешает отсеву дубликатов.
           uint32_t now = millis();
-          if (sensor_id == last_id && (now - last_ms) < 1500) {
-            return;
+          if (sensor_id == id(tpms_fl_id)) {
+            if (id(last_ms_fl) != 0 && (now - id(last_ms_fl)) < 1500) return;
+            id(last_ms_fl) = now;
+          } else if (sensor_id == id(tpms_fl_id_alt)) {
+            if (id(last_ms_fl_alt) != 0 && (now - id(last_ms_fl_alt)) < 1500) return;
+            id(last_ms_fl_alt) = now;
+          } else if (sensor_id == id(tpms_fr_id)) {
+            if (id(last_ms_fr) != 0 && (now - id(last_ms_fr)) < 1500) return;
+            id(last_ms_fr) = now;
+          } else if (sensor_id == id(tpms_rl_id)) {
+            if (id(last_ms_rl) != 0 && (now - id(last_ms_rl)) < 1500) return;
+            id(last_ms_rl) = now;
+          } else if (sensor_id == id(tpms_rr_id)) {
+            if (id(last_ms_rr) != 0 && (now - id(last_ms_rr)) < 1500) return;
+            id(last_ms_rr) = now;
+          } else {
+            return; // неизвестный ID
           }
-          last_id = sensor_id;
-          last_ms = now;
 
           char bits[9];
           for (int b = 7; b >= 0; b--) {
@@ -195,7 +356,7 @@ cc1101:
           //         flags, bits, status,
           //         low_bat ? "LOW!" : "OK", rssi);
 
-          if (sensor_id == id(tpms_fl_id)) {
+          if (sensor_id == id(tpms_fl_id) || sensor_id == id(tpms_fl_id_alt)) {
             id(fl_pressure).publish_state(p_bar);
             id(fl_low_bat).publish_state(low_bat);
             if (!low_bat) id(fl_temp).publish_state(temp_c);
@@ -226,10 +387,12 @@ binary_sensor:
           id: lbl_fl_t
           text: "LOW BAT"
           text_color: 0xFF9F0A
+      - script.execute: refresh_temp_colors
     on_release:
       - lvgl.label.update:
           id: lbl_fl_t
-          text_color: 0xC9D1D9
+          text_color: !lambda 'return id(temp_bad_fl) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+      - script.execute: refresh_temp_colors
 
   - platform: template
     id: fr_low_bat
@@ -239,10 +402,12 @@ binary_sensor:
           id: lbl_fr_t
           text: "LOW BAT"
           text_color: 0xFF9F0A
+      - script.execute: refresh_temp_colors
     on_release:
       - lvgl.label.update:
           id: lbl_fr_t
-          text_color: 0xC9D1D9
+          text_color: !lambda 'return id(temp_bad_fr) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+      - script.execute: refresh_temp_colors
 
   - platform: template
     id: rl_low_bat
@@ -252,10 +417,12 @@ binary_sensor:
           id: lbl_rl_t
           text: "LOW BAT"
           text_color: 0xFF9F0A
+      - script.execute: refresh_temp_colors
     on_release:
       - lvgl.label.update:
           id: lbl_rl_t
-          text_color: 0xC9D1D9
+          text_color: !lambda 'return id(temp_bad_rl) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+      - script.execute: refresh_temp_colors
 
   - platform: template
     id: rr_low_bat
@@ -265,10 +432,12 @@ binary_sensor:
           id: lbl_rr_t
           text: "LOW BAT"
           text_color: 0xFF9F0A
+      - script.execute: refresh_temp_colors
     on_release:
       - lvgl.label.update:
           id: lbl_rr_t
-          text_color: 0xC9D1D9
+          text_color: !lambda 'return id(temp_bad_rr) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+      - script.execute: refresh_temp_colors
 
 sensor:
   # ==================== ПЕРЕДНЯЯ ОСЬ (норма 2.3 bar) ====================
@@ -287,12 +456,15 @@ sensor:
     id: fl_temp
     internal: true
     on_value:
+      - lambda: |-
+          id(temp_fl) = x;
+      - script.execute: refresh_temp_colors
       - lvgl.label.update:
           id: lbl_fl_t
           text:
             format: "%.0f°C"
             args: ['x']
-          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+          text_color: !lambda 'return id(temp_bad_fl) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
 
   - platform: template
     id: fr_pressure
@@ -309,12 +481,15 @@ sensor:
     id: fr_temp
     internal: true
     on_value:
+      - lambda: |-
+          id(temp_fr) = x;
+      - script.execute: refresh_temp_colors
       - lvgl.label.update:
           id: lbl_fr_t
           text:
             format: "%.0f°C"
             args: ['x']
-          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+          text_color: !lambda 'return id(temp_bad_fr) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
 
   # ==================== ЗАДНЯЯ ОСЬ (норма 2.5 bar) ====================
   - platform: template
@@ -332,12 +507,15 @@ sensor:
     id: rl_temp
     internal: true
     on_value:
+      - lambda: |-
+          id(temp_rl) = x;
+      - script.execute: refresh_temp_colors
       - lvgl.label.update:
           id: lbl_rl_t
           text:
             format: "%.0f°C"
             args: ['x']
-          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+          text_color: !lambda 'return id(temp_bad_rl) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
 
   - platform: template
     id: rr_pressure
@@ -354,12 +532,15 @@ sensor:
     id: rr_temp
     internal: true
     on_value:
+      - lambda: |-
+          id(temp_rr) = x;
+      - script.execute: refresh_temp_colors
       - lvgl.label.update:
           id: lbl_rr_t
           text:
             format: "%.0f°C"
             args: ['x']
-          text_color: !lambda 'return (x > 30.0f) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
+          text_color: !lambda 'return id(temp_bad_rr) ? lv_color_hex(0xFF3B30) : lv_color_hex(0xC9D1D9);'
 
 output:
   - platform: ledc

@@ -19,4 +19,6 @@ rtl433 показывает мои датчики так:
 
 Думаю, что так будут определяться любые датчики для LR Discovery 4.
 
-![ESP32 TPMS](https://raw.githubusercontent.com/andrey-nekrasov/esp32-tpms/main/esp32-tpms-working.jpg)
+![ESP32 TPMS 1](https://raw.githubusercontent.com/andrey-nekrasov/esp32-tpms/main/esp32-s3-cc1101-display-wiring.png)
+
+![ESP32 TPMS 2](https://raw.githubusercontent.com/andrey-nekrasov/esp32-tpms/main/esp32-tpms-working.jpg)
